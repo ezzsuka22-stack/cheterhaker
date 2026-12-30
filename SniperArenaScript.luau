@@ -114,7 +114,7 @@ local function scanTargets()
         if d:IsA("Model") and d:FindFirstChild("HumanoidRootPart") then tryAdd(d) end
     end
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and (LP.Team == nil or p.Team ~= LP.Team) then
+        if p ~= LP then
             pcall(function()
                 local ch = p.Character
                 if ch then
@@ -169,7 +169,7 @@ local function pickTarget()
             if okP and onScreen then
                 local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(m.X, m.Y)).Magnitude
                 local clear = (not CFG.WallCheck) or visible(part.Position)
-                if d < CFG.ScreenFOV * 2 and clear then
+                if d < CFG.ScreenFOV and clear then
                     return stickyEntry
                 end
             end
