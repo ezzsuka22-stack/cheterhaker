@@ -1,148 +1,222 @@
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
-
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local LP = Players.LocalPlayer
-local cam = workspace.CurrentCamera
-
-local fovCircle = Drawing.new("Circle")
-fovCircle.Thickness = 1.5
-fovCircle.NumSides = 64
-fovCircle.Radius = 250
-fovCircle.Filled = false
-fovCircle.Visible = true
-fovCircle.Color = Color3.fromRGB(255, 255, 255)
-fovCircle.Transparency = 0.6
-
-local CFG = {
-    FOV = 250,
-    MaxDist = 1000,
-    AimPart = "Head",
-    TeamCheck = true,
-    TargetNPCs = true,
-}
-
-local state = { Aimbot = false, Silent = false, FOVCircle = true }
-
--- NPC/dummy cache: models with Humanoid + HumanoidRootPart that aren't player characters
--- find the live Entities folder (World.<roomId>.Entities)
-local function getEntitiesFolder()
-    local world = workspace:FindFirstChild("World")
-    if not world then return nil end
-    for _, room in ipairs(world:GetChildren()) do
-        local e = room:FindFirstChild("Entities")
-        if e then return e end
-    end
-    return nil
-end
-
-local function npcEntries()
-    local list = {}
-    local ents = getEntitiesFolder()
-    if not ents then return list end
-    for _, d in ipairs(ents:GetChildren()) do
-        if d:IsA("Model") then
-            local hrp = d:FindFirstChild("HumanoidRootPart", true)
-            local head = d:FindFirstChild("Head", true)
-            local hum = d:FindFirstChildOfClass("Humanoid")
-            if hrp and head and hum and hum.Health > 0 then
-                list[#list + 1] = { model = d, hrp = hrp, head = head, hum = hum }
-            end
+local CFG = { MaxDist = 1000, ScreenFOV = 150, Silent = true, ESP = true, WallCheck = true, Sticky = true, Pred = 0.15 }
+getgenv().__saGen = (getgenv().__saGen or 0) + 1
+local GEN = getgenv().__saGen
+getgenv().__sa = { CFG = CFG }
+local stickyEntry = nil
+-- kill leftovers from previous loads
+pcall(function()
+    local roots = {(gethui and gethui()) or game:GetService("CoreGui"), game:GetService("CoreGui")}
+    for _, root in ipairs(roots) do
+        for _, g in ipairs(root:GetChildren()) do
+            if g:IsA("ScreenGui") and g.Name:sub(1, 9) == "ArcadeFOV" then g:Destroy() end
         end
     end
-    return list
+end)
+for _, d in ipairs(workspace:GetDescendants()) do
+    if d:IsA("Highlight") and d:GetAttribute("ArcadeESP") then pcall(function() d:Destroy() end) end
 end
-
-local function candidates()
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and (not CFG.TeamCheck or p.Team ~= LP.Team) then
-            local c = p.Character
-            local hrp = c and c:FindFirstChild("HumanoidRootPart")
-            local hum = c and c:FindFirstChildOfClass("Humanoid")
-            if hrp and hum and hum.Health > 0 then
-                list[#list + 1] = { root = hrp, head = c:FindFirstChild("Head"), model = c }
-            end
-        end
-    end
-    if CFG.TargetNPCs then
-        for _, n in ipairs(npcEntries()) do
-            list[#list + 1] = { root = n.hrp, head = n.head, model = n.model }
-        end
-    end
-    return list
-end
-
-local function getTarget()
-    if not cam then return nil end
+local targetList = {}
+local espObjects = {}
+local function cam() return workspace.CurrentCamera end
+local gui = Instance.new("ScreenGui")
+gui.Name = "ArcadeFOV3"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+local ring = Instance.new("Frame")
+ring.AnchorPoint = Vector2.new(0.5, 0.5)
+ring.BackgroundTransparency = 1
+ring.BorderSizePixel = 0
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = ring
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(0, 255, 0)
+stroke.Thickness = 2
+stroke.Transparency = 0.4
+stroke.Parent = ring
+ring.Parent = gui
+RunService.RenderStepped:Connect(function()
     local m = UIS:GetMouseLocation()
-    local best, bestD, bestCand
-    for _, c in ipairs(candidates()) do
-        local dist = (c.root.Position - cam.CFrame.Position).Magnitude
-        if dist < CFG.MaxDist then
-            local sp, onScreen = cam:WorldToViewportPoint(c.root.Position)
-            if onScreen then
+    ring.Position = UDim2.fromOffset(m.X, m.Y)
+    ring.Size = UDim2.fromOffset(CFG.ScreenFOV * 2, CFG.ScreenFOV * 2)
+end)
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+local function isCharacterPart(inst)
+    local node = inst
+    while node and node ~= workspace do
+        if node:IsA("Model") and (node:FindFirstChildOfClass("Humanoid") or node:GetAttribute("Health") ~= nil or node:GetAttribute("hp") ~= nil or node:GetAttribute("FakeUserId") ~= nil or node:GetAttribute("State") ~= nil) then
+            return true
+        end
+        node = node.Parent
+    end
+    return false
+end
+local function inRange(hrp, camPos)
+    local ok, near = pcall(function()
+        return hrp.Parent ~= nil and (hrp.Position - camPos).Magnitude <= CFG.MaxDist
+    end)
+    return ok and near == true
+end
+local function addTarget(list, d)
+    local ok, res = pcall(function()
+        if not d:IsA("Model") then return nil end
+        local hrp = d:FindFirstChild("HumanoidRootPart", true)
+        local head = d:FindFirstChild("Head", true)
+        if hrp and head then return { model = d, hrp = hrp, head = head } end
+        return nil
+    end)
+    if ok and res then list[#list+1] = res end
+end
+local function scanTargets()
+    local c = cam()
+    if not c then targetList = {} return end
+    local camPos = c.CFrame.Position
+    local list = {}
+    local function tryAdd(d)
+        pcall(function()
+            if not d:IsA("Model") then return end
+            local hrp = d:FindFirstChild("HumanoidRootPart", true)
+            if hrp and inRange(hrp, camPos) then addTarget(list, d) end
+        end)
+    end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d.Name == "HighlightHolder" then
+            local p = d.Parent
+            local isEnemy = false
+            while p and p ~= workspace do
+                if p.Name == "Enemy" then isEnemy = true break end
+                p = p.Parent
+            end
+            if isEnemy then
+                for _, m in ipairs(d:GetChildren()) do tryAdd(m) end
+            end
+        end
+    end
+    local world = workspace:FindFirstChild("World")
+    if world then
+        for _, room in ipairs(world:GetChildren()) do
+            local ef = room:FindFirstChild("Entities")
+            if ef then
+                for _, d in ipairs(ef:GetChildren()) do tryAdd(d) end
+            end
+        end
+    end
+    for _, d in ipairs(workspace:GetChildren()) do
+        if d:IsA("Model") and d:FindFirstChild("HumanoidRootPart") then tryAdd(d) end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and (LP.Team == nil or p.Team ~= LP.Team) then
+            pcall(function()
+                local ch = p.Character
+                if ch then
+                    local hrp = ch:FindFirstChild("HumanoidRootPart", true)
+                    if hrp and inRange(hrp, camPos) then addTarget(list, ch) end
+                end
+            end)
+        end
+    end
+    targetList = list
+end
+task.spawn(function()
+    while getgenv().__saGen == GEN do
+        pcall(scanTargets)
+        task.wait()
+    end
+end)
+local function visible(pos)
+    local c = cam()
+    if not c then return false end
+    local origin = c.CFrame.Position
+    rayParams.FilterDescendantsInstances = LP.Character and { LP.Character } or {}
+    local result = workspace:Raycast(origin, pos - origin, rayParams)
+    if not result then return true end
+    if isCharacterPart(result.Instance) then return true end
+    return (result.Position - pos).Magnitude < 3
+end
+local function partVelocity(part)
+    local ok, v = pcall(function() return part.AssemblyLinearVelocity end)
+    if ok and typeof(v) == "Vector3" then return v end
+    local ok2, v2 = pcall(function() return part.Velocity end)
+    if ok2 and typeof(v2) == "Vector3" then return v2 end
+    return Vector3.zero
+end
+local function aimPosFor(t)
+    local part = t.head or t.hrp
+    if not (part and part.Parent) then return nil end
+    local pos = part.Position
+    if CFG.Pred > 0 then
+        pos = pos + partVelocity(part) * CFG.Pred
+    end
+    return pos, part
+end
+local function pickTarget()
+    local c = cam()
+    if not c then return nil end
+    local m = UIS:GetMouseLocation()
+    if CFG.Sticky and stickyEntry then
+        local part = stickyEntry.head or stickyEntry.hrp
+        if part and part.Parent then
+            local okP, sp, onScreen = pcall(function() return c:WorldToViewportPoint(part.Position) end)
+            if okP and onScreen then
                 local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(m.X, m.Y)).Magnitude
-                if d < CFG.FOV and (not bestD or d < bestD) then
-                    best, bestD, bestCand = c.model, d, c
+                local clear = (not CFG.WallCheck) or visible(part.Position)
+                if d < CFG.ScreenFOV * 2 and clear then
+                    return stickyEntry
+                end
+            end
+        end
+        stickyEntry = nil
+    end
+    local bestEntry, bestScore
+    for _, t in ipairs(targetList) do
+        local part = t.head or t.hrp
+        if part and part.Parent then
+            local okP, sp, onScreen = pcall(function() return c:WorldToViewportPoint(part.Position) end)
+            if okP and onScreen then
+                local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(m.X, m.Y)).Magnitude
+                local clear = (not CFG.WallCheck) or visible(part.Position)
+                if d < CFG.ScreenFOV and (not bestScore or d < bestScore) and clear then
+                    bestScore, bestEntry = d, t
                 end
             end
         end
     end
-    return best, bestCand
+    stickyEntry = bestEntry
+    return bestEntry
 end
-
-local function aimPoint(target, cand)
-    local part
-    if cand and cand.head and CFG.AimPart == "Head" then
-        part = cand.head
-    elseif typeof(target) == "Instance" and target:IsA("Model") then
-        part = target:FindFirstChild(CFG.AimPart, true) or (cand and cand.root)
-    elseif cand then
-        part = cand.root
-    end
-    return part and part.Position or nil
+local function bestTargetPoint()
+    local t = pickTarget()
+    local pos = t and (aimPosFor(t)) or nil
+    getgenv().__sa.target = t and t.model.Name or nil
+    getgenv().__sa.count = #targetList
+    return pos
 end
-
-RunService.RenderStepped:Connect(function()
-    local m = UIS:GetMouseLocation()
-    fovCircle.Position = m
-    fovCircle.Radius = CFG.FOV
-    fovCircle.Visible = state.FOVCircle
-end)
-
--- aimbot binds AFTER the game's camera controller so it isn't overwritten
-RunService:BindToRenderStep("ArcadeAimbot", Enum.RenderPriority.Last.Value, function()
-    if state.Aimbot then
-        local model, cand = getTarget()
-        local pos = model and aimPoint(model, cand)
-        if pos then
-            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
-        end
-    end
-end)
-
 local function rewrite(args)
-    if not (state.Silent and type(args) == "table") then return end
+    if getgenv().__saGen ~= GEN then return end
+    if not (CFG.Silent and type(args) == "table") then return end
     if not (args.Direction and args.Start) then return end
-    local model, cand = getTarget()
-    if not model then return end
-    local pos = aimPoint(model, cand)
-    if not pos then return end
-    local dir = (pos - args.Start).Unit
-    args.Direction = dir
+    pcall(scanTargets)
+    local ok2, pos = pcall(bestTargetPoint)
+    if not ok2 or not pos then return end
+    args.Direction = (pos - args.Start).Unit
     if type(args.Bullets) == "table" then
         for _, b in ipairs(args.Bullets) do
-            if type(b) == "table" then b.Direction = dir end
+            if type(b) == "table" then b.Direction = args.Direction end
         end
     end
 end
-
 local ok, CombatService = pcall(require, RS.Remote.CombatService)
 if ok and CombatService then
-    for _, fname in ipairs({"InvokeAction", "FireAction", "FireUnreliableAction"}) do
+    for _, fname in ipairs({"InvokeAction","FireAction","FireUnreliableAction"}) do
         local old = CombatService[fname]
         if type(old) == "function" then
             CombatService[fname] = function(self, action, args, ...)
@@ -152,21 +226,32 @@ if ok and CombatService then
         end
     end
 end
-
-local Window = Rayfield:CreateWindow({
-    Name = "Arcade Aimbot",
-    LoadingTitle = "Loading",
-    LoadingSubtitle = "by you",
-    ConfigurationSaving = { Enabled = false },
-    KeySystem = false,
-})
+local function refreshESP()
+    for m, e in pairs(espObjects) do
+        pcall(function() e.hl:Destroy() end)
+    end
+    espObjects = {}
+    if not CFG.ESP then return end
+    for _, t in ipairs(targetList) do
+        local hl = Instance.new("Highlight")
+        hl.FillColor = Color3.fromRGB(255, 60, 60)
+        hl.OutlineColor = Color3.fromRGB(255, 120, 120)
+        hl.FillTransparency = 0.75
+        hl.OutlineTransparency = 0
+        hl.Adornee = t.model
+        hl.Parent = t.model
+        hl:SetAttribute("ArcadeESP", true)
+        espObjects[t.model] = { hl = hl }
+    end
+end
+task.spawn(function() while getgenv().__saGen == GEN do task.wait(1) refreshESP() end end)
+local Window = Rayfield:CreateWindow({ Name = "Arcade", LoadingTitle = "Loading", LoadingSubtitle = "silent aim + esp", ConfigurationSaving = { Enabled = false }, KeySystem = false })
 local Tab = Window:CreateTab("Main", "crosshair")
-Tab:CreateToggle({ Name = "Aimbot", CurrentValue = false, Callback = function(v) state.Aimbot = v end })
-Tab:CreateToggle({ Name = "Silent Aim", CurrentValue = false, Callback = function(v) state.Silent = v end })
-Tab:CreateToggle({ Name = "FOV Circle", CurrentValue = true, Callback = function(v) state.FOVCircle = v end })
-Tab:CreateToggle({ Name = "Target NPCs/Dummies", CurrentValue = true, Callback = function(v) CFG.TargetNPCs = v end })
-Tab:CreateSlider({ Name = "FOV Size", Range = { 50, 800 }, Increment = 10, CurrentValue = 250, Callback = function(v) CFG.FOV = v end })
-Tab:CreateSlider({ Name = "Max Distance", Range = { 100, 5000 }, Increment = 50, CurrentValue = 1000, Callback = function(v) CFG.MaxDist = v end })
-Tab:CreateToggle({ Name = "Team Check", CurrentValue = true, Callback = function(v) CFG.TeamCheck = v end })
-Tab:CreateDropdown({ Name = "Aim Part", Options = { "Head", "HumanoidRootPart" }, CurrentOption = "Head", Callback = function(v) CFG.AimPart = v end })
+Tab:CreateToggle({ Name = "Silent Aim", CurrentValue = true, Callback = function(v) CFG.Silent = v end })
+Tab:CreateToggle({ Name = "ESP (Highlight)", CurrentValue = true, Callback = function(v) CFG.ESP = v; refreshESP() end })
+Tab:CreateToggle({ Name = "FOV Ring", CurrentValue = true, Callback = function(v) ring.Visible = v end })
+Tab:CreateToggle({ Name = "Wall Check", CurrentValue = true, Callback = function(v) CFG.WallCheck = v end })
+Tab:CreateSlider({ Name = "Max Distance", Range = {100,3000}, Increment = 50, CurrentValue = 1000, Callback = function(v) CFG.MaxDist = v; refreshESP() end })
+Tab:CreateSlider({ Name = "Crosshair FOV", Range = {50,500}, Increment = 10, CurrentValue = 150, Callback = function(v) CFG.ScreenFOV = v end })
 Rayfield:Notify({ Title = "Arcade", Content = "Loaded - RightShift", Duration = 4 })
+return "loaded - clean server, 150px fov"
