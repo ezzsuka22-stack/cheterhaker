@@ -1,4 +1,8 @@
-local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+local Rayfield
+local okRF = pcall(function()
+    Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+end)
+if not (okRF and Rayfield) then Rayfield = nil end
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -245,13 +249,35 @@ local function refreshESP()
     end
 end
 task.spawn(function() while getgenv().__saGen == GEN do task.wait(1) refreshESP() end end)
-local Window = Rayfield:CreateWindow({ Name = "Arcade", LoadingTitle = "Loading", LoadingSubtitle = "silent aim + esp", ConfigurationSaving = { Enabled = false }, KeySystem = false })
-local Tab = Window:CreateTab("Main", "crosshair")
-Tab:CreateToggle({ Name = "Silent Aim", CurrentValue = true, Callback = function(v) CFG.Silent = v end })
-Tab:CreateToggle({ Name = "ESP (Highlight)", CurrentValue = true, Callback = function(v) CFG.ESP = v; refreshESP() end })
-Tab:CreateToggle({ Name = "FOV Ring", CurrentValue = true, Callback = function(v) ring.Visible = v end })
-Tab:CreateToggle({ Name = "Wall Check", CurrentValue = true, Callback = function(v) CFG.WallCheck = v end })
-Tab:CreateSlider({ Name = "Max Distance", Range = {100,3000}, Increment = 50, CurrentValue = 1000, Callback = function(v) CFG.MaxDist = v; refreshESP() end })
-Tab:CreateSlider({ Name = "Crosshair FOV", Range = {50,500}, Increment = 10, CurrentValue = 150, Callback = function(v) CFG.ScreenFOV = v end })
-Rayfield:Notify({ Title = "Arcade", Content = "Loaded - RightShift", Duration = 4 })
+if Rayfield then
+    local Window = Rayfield:CreateWindow({ Name = "Arcade", LoadingTitle = "Loading", LoadingSubtitle = "silent aim + esp", ConfigurationSaving = { Enabled = false }, KeySystem = false })
+    local Tab = Window:CreateTab("Main", "crosshair")
+    Tab:CreateToggle({ Name = "Silent Aim", CurrentValue = true, Callback = function(v) CFG.Silent = v end })
+    Tab:CreateToggle({ Name = "ESP (Highlight)", CurrentValue = true, Callback = function(v) CFG.ESP = v; refreshESP() end })
+    Tab:CreateToggle({ Name = "FOV Ring", CurrentValue = true, Callback = function(v) ring.Visible = v end })
+    Tab:CreateToggle({ Name = "Wall Check", CurrentValue = true, Callback = function(v) CFG.WallCheck = v end })
+    Tab:CreateSlider({ Name = "Max Distance", Range = {100,3000}, Increment = 50, CurrentValue = 1000, Callback = function(v) CFG.MaxDist = v; refreshESP() end })
+    Tab:CreateSlider({ Name = "Crosshair FOV", Range = {50,500}, Increment = 10, CurrentValue = 150, Callback = function(v) CFG.ScreenFOV = v end })
+    Rayfield:Notify({ Title = "Arcade", Content = "Loaded - RightShift", Duration = 4 })
+else
+    -- no loadstring/HttpGet on this executor: keybind fallback
+    -- RightShift = master on/off, G = wall check, F = FOV ring
+    local master = true
+    UIS.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if input.KeyCode == Enum.KeyCode.RightShift then
+            master = not master
+            CFG.Silent, CFG.ESP = master, master
+            ring.Visible = master
+            refreshESP()
+            print("[Arcade] master", master and "ON" or "OFF")
+        elseif input.KeyCode == Enum.KeyCode.G then
+            CFG.WallCheck = not CFG.WallCheck
+            print("[Arcade] wallcheck", CFG.WallCheck and "ON" or "OFF")
+        elseif input.KeyCode == Enum.KeyCode.F then
+            ring.Visible = not ring.Visible
+        end
+    end)
+    print("[Arcade] loaded - no UI lib, RightShift=master G=wallcheck F=ring")
+end
 return "loaded - clean server, 150px fov"
